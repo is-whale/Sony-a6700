@@ -1,0 +1,6 @@
+{
+  "name": "AlphaLink 6700",
+  "description": "面向索尼 α6700 (ILCE-6700) 的安卓端拍摄辅助、照片导入、3D LUT 管理与实时监看工具应用。",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

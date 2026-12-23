@@ -1,0 +1,82 @@
+name: Build Android APK (AlphaLink 6700)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies & build web bundle
+        run: |
+          npm install
+          npm run build
+
+      - name: Install Capacitor CLI & initialize Android project
+        run: |
+          npm install @capacitor/core @capacitor/android
+          npm install -D @capacitor/cli
+          if [ ! -d "android" ]; then npx cap add android; fi
+          npx cap sync android
+
+      - name: Inject AlphaLinkSonyBridge Kotlin plugin, deps & manifest permissions
+        run: |
+          mkdir -p android/app/src/main/java/com/alphalink/a6700
+          cp android-native/AlphaLinkSonyBridgePlugin.kt android/app/src/main/java/com/alphalink/a6700/
+          cp android-native/MainActivity.kt android/app/src/main/java/com/alphalink/a6700/
+          python3 -c '
+          # 1) Add androidx.documentfile for SAF SD card writer
+          gp = "android/app/build.gradle"
+          gs = open(gp, encoding="utf-8").read()
+          if "androidx.documentfile:documentfile" not in gs:
+              gs = gs.replace("dependencies {", "dependencies {\n    implementation \"androidx.documentfile:documentfile:1.0.1\"", 1)
+          open(gp, "w", encoding="utf-8").write(gs)
+
+          # 2) Patch AndroidManifest.xml with BLE, Location, USB Host & local HTTP flags
+          mp = "android/app/src/main/AndroidManifest.xml"
+          ms = open(mp, encoding="utf-8").read()
+          if "usesCleartextTraffic" not in ms:
+              ms = ms.replace("<application", "<application android:usesCleartextTraffic=\"true\"", 1)
+          perms = [
+              "    <uses-permission android:name=\"android.permission.BLUETOOTH\" android:maxSdkVersion=\"30\" />",
+              "    <uses-permission android:name=\"android.permission.BLUETOOTH_ADMIN\" android:maxSdkVersion=\"30\" />",
+              "    <uses-permission android:name=\"android.permission.BLUETOOTH_SCAN\" android:usesPermissionFlags=\"neverForLocation\" />",
+              "    <uses-permission android:name=\"android.permission.BLUETOOTH_CONNECT\" />",
+              "    <uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />",
+              "    <uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />",
+              "    <uses-feature android:name=\"android.hardware.usb.host\" android:required=\"false\" />",
+          ]
+          missing = [p for p in perms if p.strip() not in ms]
+          if missing:
+              ms = ms.replace("</manifest>", "\n".join(missing) + "\n</manifest>", 1)
+          open(mp, "w", encoding="utf-8").write(ms)
+          '
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlphaLink-6700-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk

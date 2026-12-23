@@ -1,0 +1,38 @@
+{
+  "id": "/",
+  "name": "AlphaLink 6700",
+  "short_name": "AlphaLink67",
+  "description": "面向索尼 α6700 (ILCE-6700) 的安卓端拍摄辅助、照片导入、3D LUT 管理与实时监看工具应用。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0C0D0F",
+  "background_color": "#0C0D0F",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
