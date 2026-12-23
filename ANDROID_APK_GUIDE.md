@@ -23,14 +23,14 @@
 
 ## 二、Ubuntu 22.04 本地命令行编译 APK（无需 Android Studio）
 
-### 1. 安装基础环境（JDK 17 + Node.js 20+）
+### 1. 安装基础环境（JDK 21 + Node.js 22）
 
 ```bash
 sudo apt update
-sudo apt install -y openjdk-17-jdk unzip curl git python3
+sudo apt install -y openjdk-21-jdk unzip curl git python3
 
-# 如未安装 Node.js 20+
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# 如未安装 Node.js 22
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v && java -version
 ```
@@ -48,17 +48,17 @@ mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/late
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 yes | sdkmanager --licenses
-sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0"
 ```
 
 ### 3. 构建 Web、初始化 Capacitor Android 并注入原生插件
 
 ```bash
-npm install
+npm ci
 npm run build
 
-npm install @capacitor/core @capacitor/android
-npm install -D @capacitor/cli
+npm install @capacitor/core@9.2.1 @capacitor/android@9.2.1
+npm install -D @capacitor/cli@9.2.1
 npx cap add android
 npx cap sync android
 
@@ -93,6 +93,8 @@ if missing:
 open(mp, "w", encoding="utf-8").write(ms)
 '
 ```
+
+Capacitor 9.2.1 generates an Android project targeting API 37 (Android 17), with a minimum supported API of 26. The Honor Magic 6 running Android 17 is within that target; device-specific behavior has not been tested on Honor hardware.
 
 ### 4. 编译并安装 APK
 

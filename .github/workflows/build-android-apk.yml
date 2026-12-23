@@ -31,8 +31,8 @@ jobs:
 
       - name: Install Capacitor CLI & initialize Android project
         run: |
-          npm install @capacitor/core @capacitor/android
-          npm install -D @capacitor/cli
+          npm install @capacitor/core@9.2.1 @capacitor/android@9.2.1
+          npm install -D @capacitor/cli@9.2.1
           if [ ! -d "android" ]; then npx cap add android; fi
           npx cap sync android
 
