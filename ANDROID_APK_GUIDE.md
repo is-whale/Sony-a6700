@@ -23,14 +23,14 @@
 
 ## 二、Ubuntu 22.04 本地命令行编译 APK（无需 Android Studio）
 
-### 1. 安装基础环境（JDK 17 + Node.js 20+）
+### 1. 安装基础环境（JDK 21 + Node.js 24）
 
 ```bash
 sudo apt update
-sudo apt install -y openjdk-17-jdk unzip curl git python3
+sudo apt install -y openjdk-21-jdk unzip curl git python3
 
-# 如未安装 Node.js 20+
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# 如未安装 Node.js 24
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v && java -version
 ```
@@ -48,22 +48,23 @@ mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/late
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 yes | sdkmanager --licenses
-sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0"
 ```
 
 ### 3. 构建 Web、初始化 Capacitor Android 并注入原生插件
 
 ```bash
-npm install
+npm ci
 npm run build
 
-npm install @capacitor/core @capacitor/android
-npm install -D @capacitor/cli
+npm install @capacitor/core@9.2.1 @capacitor/android@9.2.1
+npm install -D @capacitor/cli@9.2.1
 npx cap add android
 npx cap sync android
 
 # 复制 Kotlin 插件并自动补齐 documentfile 依赖与 BLE/USB/Location 权限
 mkdir -p android/app/src/main/java/com/alphalink/a6700
+find android/app/src/main/java -type f -name MainActivity.java -delete
 cp android-native/AlphaLinkSonyBridgePlugin.kt android/app/src/main/java/com/alphalink/a6700/
 cp android-native/MainActivity.kt android/app/src/main/java/com/alphalink/a6700/
 
@@ -94,6 +95,8 @@ open(mp, "w", encoding="utf-8").write(ms)
 '
 ```
 
+Capacitor 9.2.1 generates an Android project targeting API 37 (Android 17), with a minimum supported API of 26. The Honor Magic 6 running Android 17 is within that target; device-specific behavior has not been tested on Honor hardware.
+
 ### 4. 编译并安装 APK
 
 ```bash
@@ -104,6 +107,15 @@ chmod +x gradlew
 # 生成路径：android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### 5. 首次连接 Sony α6700
+
+1. 在相机 `网络 → 蓝牙` 中开启 **蓝牙功能** 和 **Bluetooth Rmt Ctrl**，再打开 **配对** 页面。
+2. 在手机系统提示中允许 AlphaLink 使用“附近设备”；保持相机停留在配对页面。
+3. 在 App 中点击“连接 α6700”。若手机或相机出现配对确认，分别确认；相机弹出确认时按 **OK**。
+4. 配对完成后再次点击连接。只有发现相机遥控 GATT 服务后，App 才显示 BLE 已连接。
+
+如果相机没有出现在扫描结果中，请让相机继续停留在配对页面，并检查手机蓝牙和“附近设备”权限。BLE 连接提供快门/录像遥控；当前电量、存储等其他机身参数仍是演示数据。
 
 ---
 

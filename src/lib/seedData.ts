@@ -15,9 +15,9 @@ export const SAMPLE_XUANWU_IMG = '/src/assets/images/nanjing_xuanwu_zifeng_17980
 export const SAMPLE_WUTONG_IMG = '/src/assets/images/nanjing_wutong_road_1798031062096.jpg';
 
 export const INITIAL_CAMERA_STATE: CameraDeviceState = {
-  connected: true,
+  connected: false,
   isDemoSession: true,
-  connectionMode: 'wifi-direct',
+  connectionMode: 'bluetooth',
   cameraEndpoint: 'http://192.168.122.1:8080/sony/camera',
   model: 'Sony α6700',
   bodyCode: 'ILCE-6700',

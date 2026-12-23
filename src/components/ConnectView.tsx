@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bluetooth,
   Cable,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { HERO_CAMERA_IMG } from '../lib/seedData';
 import { getNativeSonyPlugin, isRunningInNativeApk } from '../lib/nativeBridge';
+import type { NativeBluetoothDeviceInfo } from '../lib/nativeBridge';
 import type { AppTab, CameraDeviceState, ConnectionMode } from '../types/camera';
 
 interface ConnectViewProps {
@@ -34,30 +35,35 @@ const CONNECTION_MODES: Array<{
   label: string;
   subtitle: string;
   icon: typeof Wifi;
+  available: boolean;
 }> = [
   {
     id: 'wifi-direct',
     label: 'Wi-Fi 5GHz 直连',
-    subtitle: '高速传图与实时取景',
+    subtitle: '相机传输协议尚未实现',
     icon: Wifi,
+    available: false,
   },
   {
     id: 'bluetooth',
     label: '蓝牙低功耗 (BLE)',
-    subtitle: '地理标记与息屏唤醒',
+    subtitle: '已实现相机发现、配对与遥控连接',
     icon: Bluetooth,
+    available: true,
   },
   {
     id: 'usb-ptp',
     label: 'USB-C 有线传输',
-    subtitle: '满速导出 RAW 与大视频',
+    subtitle: '仅支持设备识别；PTP 传输尚未实现',
     icon: Cable,
+    available: false,
   },
   {
     id: 'ftp-ap',
     label: 'Wi-Fi PTP/IP 与 FTP',
-    subtitle: 'α6700 走 PTP/IP，α7 IV 等支持 FTP',
+    subtitle: 'α6700 不支持机内 FTP；PTP/IP 尚未实现',
     icon: Server,
+    available: false,
   },
 ];
 
@@ -74,8 +80,38 @@ export function ConnectView({
 }: ConnectViewProps) {
   const [probing, setProbing] = useState<'usb' | 'ble' | 'http' | null>(null);
   const [checkingFw, setCheckingFw] = useState(false);
+  const [bleCandidates, setBleCandidates] = useState<NativeBluetoothDeviceInfo[]>([]);
 
   const sdPercent = Math.min(100, Math.round((camera.sdUsedGb / camera.sdTotalGb) * 100));
+
+  useEffect(() => {
+    const plugin = getNativeSonyPlugin();
+    if (!plugin || !isRunningInNativeApk()) return;
+
+    let disposed = false;
+    let subscription: { remove(): Promise<void> } | undefined;
+    void plugin.addListener('sonyBleDisconnected', ({ status }) => {
+      onUpdateCamera({ connected: false, isDemoSession: true, lastSyncAt: 'BLE 已断开' });
+      onNotify(`相机 BLE 连接已中断 (status=${status})，请重新连接。`);
+    }).then((listener) => {
+      if (disposed) {
+        return listener.remove();
+      }
+      subscription = listener;
+      return undefined;
+    }).catch((e: unknown) => {
+      onNotify(`无法监听 BLE 连接状态：${e instanceof Error ? e.message : '未知错误'}`);
+    });
+
+    return () => {
+      disposed = true;
+      if (subscription) {
+        void subscription.remove().catch((e: unknown) => {
+          onNotify(`清理 BLE 状态监听失败：${e instanceof Error ? e.message : '未知错误'}`);
+        });
+      }
+    };
+  }, [onNotify, onUpdateCamera]);
 
   const handleUsbProbe = async () => {
     const plugin = getNativeSonyPlugin();
@@ -91,13 +127,7 @@ export function ConnectView({
         if (!dev.hasPermission) {
           await plugin.requestSonyUsbPermission();
         }
-        onUpdateCamera({
-          connected: true,
-          isDemoSession: false,
-          connectionMode: 'usb-ptp',
-          lastSyncAt: '刚刚',
-        });
-        onNotify(`已识别索尼 USB 设备：${dev.productName}（Vendor 0x054C）`);
+        onNotify(`已识别索尼 USB 设备：${dev.productName}（Vendor 0x054C）；当前版本尚未建立 USB-PTP 会话。`);
       } catch (e) {
         onNotify(`USB 检测提示：${e instanceof Error ? e.message : '连接失败'}`);
       } finally {
@@ -117,13 +147,7 @@ export function ConnectView({
     try {
       // Sony USB Vendor ID: 0x054c
       const device = await nav.usb.requestDevice({ filters: [{ vendorId: 0x054c }] });
-      onUpdateCamera({
-        connected: true,
-        isDemoSession: false,
-        connectionMode: 'usb-ptp',
-        lastSyncAt: '刚刚',
-      });
-      onNotify(`已检测到索尼 USB 设备：${device.productName || 'ILCE-6700'}`);
+      onNotify(`已检测到索尼 USB 设备：${device.productName || 'ILCE-6700'}；当前版本尚未建立 USB-PTP 会话。`);
     } catch {
       onNotify('未选择 USB 设备，继续保持当前会话。');
     } finally {
@@ -131,28 +155,60 @@ export function ConnectView({
     }
   };
 
+  const connectBleDevice = async (target: NativeBluetoothDeviceInfo) => {
+    const plugin = getNativeSonyPlugin();
+    if (!plugin || !isRunningInNativeApk()) return false;
+    try {
+      const conn = await plugin.connectSonyBle({ address: target.address });
+      if (!conn.connected || !conn.hasRemote) {
+        throw new Error('未发现索尼蓝牙遥控服务，请检查相机的 Bluetooth Rmt Ctrl 设置');
+      }
+      setBleCandidates([]);
+      onUpdateCamera({
+        connected: true,
+        isDemoSession: true,
+        connectionMode: 'bluetooth',
+        lastSyncAt: '刚刚',
+      });
+      onNotify(`已连接 ${conn.name} BLE 遥控服务${conn.hasLocation ? '（遥控与位置服务可用）' : '（遥控可用）'}`);
+      return true;
+    } catch (e) {
+      onNotify(`BLE 连接失败：${e instanceof Error ? e.message : '请检查相机蓝牙菜单'}`);
+      return false;
+    }
+  };
+
+  const handleBleDeviceSelect = async (device: NativeBluetoothDeviceInfo) => {
+    setProbing('ble');
+    await connectBleDevice(device);
+    setProbing(null);
+  };
+
   const handleBleProbe = async () => {
     const plugin = getNativeSonyPlugin();
     if (plugin && isRunningInNativeApk()) {
       setProbing('ble');
       try {
-        const list = await plugin.listPairedBluetoothCameras();
-        const target =
-          list.devices.find((d) => /6700|ILCE|SONY|ALPHA/i.test(d.name)) ?? list.devices[0];
-        if (!target) {
-          onNotify('请先在安卓系统蓝牙中与 α6700 完成配对，再点击连接。');
+        const scan = await plugin.scanSonyBleCameras();
+        const paired = await plugin.listPairedBluetoothCameras();
+        const pairedSony = paired.devices.filter((device) =>
+          /6700|ILCE|α|ALPHA/i.test(device.name)
+        );
+        const devices = new Map<string, NativeBluetoothDeviceInfo>();
+        [...pairedSony, ...scan.devices].forEach((device) => devices.set(device.address, device));
+        const candidates = [...devices.values()];
+        setBleCandidates(candidates);
+        if (candidates.length === 0) {
+          onNotify('未发现索尼相机。请开启相机 Bluetooth Function 与 Bluetooth Rmt Ctrl，并进入 Bluetooth > Pairing；同时允许手机“附近设备”权限。');
           return;
         }
-        const conn = await plugin.connectSonyBle({ address: target.address });
-        onUpdateCamera({
-          connected: true,
-          isDemoSession: false,
-          connectionMode: 'bluetooth',
-          lastSyncAt: '刚刚',
-        });
-        onNotify(
-          `已通过 BLE 连接 ${conn.name}（快门:${conn.hasRemote ? '就绪' : '未开'} · GPS:${conn.hasLocation ? '就绪' : '未开'}）`
-        );
+        const target = candidates.find((device) => /ILCE[- ]?6700|α6700|6700/i.test(device.name))
+          ?? (candidates.length === 1 ? candidates[0] : undefined);
+        if (target) {
+          await connectBleDevice(target);
+        } else {
+          onNotify(`发现 ${candidates.length} 个索尼相机，请选择要连接的机身。`);
+        }
       } catch (e) {
         onNotify(`BLE 连接失败：${e instanceof Error ? e.message : '请检查相机蓝牙菜单'}`);
       } finally {
@@ -161,30 +217,20 @@ export function ConnectView({
       return;
     }
 
-    const nav = navigator as Navigator & {
-      bluetooth?: { requestDevice: (opts: Record<string, unknown>) => Promise<{ name?: string }> };
-    };
-    if (!nav.bluetooth) {
-      onNotify('当前环境不支持 Web Bluetooth；打包 APK 后将直接调用原生 BLE 控机与 GPS。');
-      return;
-    }
-    setProbing('ble');
+    onNotify('蓝牙相机连接需要安装 Android APK；浏览器模式不会模拟连接成功。');
+  };
+
+  const handleDisconnect = async () => {
+    const plugin = getNativeSonyPlugin();
     try {
-      const device = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: ['battery_service'],
-      });
-      onUpdateCamera({
-        connected: true,
-        isDemoSession: false,
-        connectionMode: 'bluetooth',
-        lastSyncAt: '刚刚',
-      });
-      onNotify(`已配对蓝牙设备：${device.name || 'Sony α6700'}`);
-    } catch {
-      onNotify('已取消蓝牙扫描。');
-    } finally {
-      setProbing(null);
+      if (plugin && isRunningInNativeApk() && camera.connectionMode === 'bluetooth') {
+        await plugin.disconnectSonyBle();
+      }
+      onUpdateCamera({ connected: false, isDemoSession: true, lastSyncAt: '已断开' });
+      setBleCandidates([]);
+      onNotify('已断开相机连接。');
+    } catch (e) {
+      onNotify(`断开连接失败：${e instanceof Error ? e.message : '请重试'}`);
     }
   };
 
@@ -232,8 +278,7 @@ export function ConnectView({
         mode: 'no-cors',
       });
       window.clearTimeout(timer);
-      onUpdateCamera({ connected: true, lastSyncAt: '刚刚' });
-      onNotify('已向相机端点发出探测请求（若无响应请确认手机已连接相机 Wi-Fi 热点）。');
+      onNotify('已发出热点 API 探测请求；浏览器无法确认相机响应，因此不会标记为已连接。');
     } catch {
       onNotify('无法直达相机本地地址，请确认安卓手机已加入 α6700 Wi-Fi 热点或使用演示模式。');
     } finally {
@@ -279,7 +324,9 @@ export function ConnectView({
                 {camera.model} 机身工作台
               </h1>
               <p className="mt-1 text-xs text-[#C7CCD6]">
-                {camera.isDemoSession ? '当前为交互演示会话，可直接操作监看、导入与 LUT 工坊' : '已切换至外部硬件连接模式'}
+                {camera.connected
+                  ? 'BLE 遥控已连接；其余机身参数仍为演示数据'
+                  : '演示数据模式；尚未连接实体相机'}
                 {' · '}
                 {camera.lastSyncAt}
               </p>
@@ -304,19 +351,16 @@ export function ConnectView({
               <h2 className="font-display text-base font-semibold text-[#F1F2F4]">连接通道</h2>
               <button
                 type="button"
-                onClick={() =>
-                  onUpdateCamera({
-                    connected: !camera.connected,
-                    lastSyncAt: !camera.connected ? '刚刚' : '已断开',
-                  })
-                }
+                onClick={camera.connected ? handleDisconnect : handleBleProbe}
+                disabled={probing !== null}
                 className="min-h-[36px] whitespace-nowrap rounded-lg border border-white/[0.1] px-3 text-xs font-medium text-[#F1F2F4] transition hover:bg-white/[0.06]"
               >
-                {camera.connected ? '断开会话' : '重新连接'}
+                {camera.connected ? '断开相机' : '连接 α6700'}
               </button>
             </div>
             <p className="mt-1 text-xs text-[#9DA3AE]">
-              状态：{camera.connected ? '已就绪' : '未连接'} · 内置原生 BLE 快门/GPS、USB 检测与采集卡监看
+              状态：{camera.connected ? 'BLE 已连接' : camera.isDemoSession ? '演示数据 · 未连接相机' : '未连接'}
+              {' · '}实际相机连接通过原生 BLE 完成
             </p>
 
             <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
@@ -327,8 +371,9 @@ export function ConnectView({
                   <button
                     key={m.id}
                     type="button"
+                    disabled={!m.available}
                     onClick={() => {
-                      onUpdateCamera({ connectionMode: m.id, connected: true, lastSyncAt: '刚刚' });
+                      onUpdateCamera({ connectionMode: m.id });
                       onNotify(`已切换通道：${m.label}`);
                     }}
                     className={`flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left transition ${
@@ -384,6 +429,23 @@ export function ConnectView({
               推送 GPS
             </button>
           </div>
+          {bleCandidates.length > 0 && (
+            <div className="mt-3 space-y-2 border-t border-white/[0.07] pt-3">
+              <p className="text-xs text-[#9DA3AE]">发现的索尼相机</p>
+              {bleCandidates.map((device) => (
+                <button
+                  key={device.address}
+                  type="button"
+                  disabled={probing !== null}
+                  onClick={() => void handleBleDeviceSelect(device)}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-lg bg-[#1C1F25] px-3 text-left text-sm text-[#F1F2F4] disabled:opacity-50"
+                >
+                  <span>{device.name}{device.modelCode ? ` · ${device.modelCode}` : ''}</span>
+                  <span className="text-xs text-[#9DA3AE]">{device.paired ? '已配对' : '点击配对/连接'}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
