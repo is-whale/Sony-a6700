@@ -23,14 +23,14 @@
 
 ## 二、Ubuntu 22.04 本地命令行编译 APK（无需 Android Studio）
 
-### 1. 安装基础环境（JDK 21 + Node.js 22）
+### 1. 安装基础环境（JDK 21 + Node.js 24）
 
 ```bash
 sudo apt update
 sudo apt install -y openjdk-21-jdk unzip curl git python3
 
-# 如未安装 Node.js 22
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+# 如未安装 Node.js 24
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v && java -version
 ```
