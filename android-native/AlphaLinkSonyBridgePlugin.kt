@@ -11,6 +11,11 @@ import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -42,6 +47,7 @@ import java.nio.ByteOrder
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * All-in-one Native Android Bridge for AlphaLink 6700 (Sony ILCE-6700).
@@ -79,25 +85,27 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
 
     companion object {
         private const val SONY_VENDOR_ID = 0x054C
+        private const val SONY_COMPANY_ID = 0x012D
+        private const val SONY_CAMERA_AD_TYPE = 0x03
         private const val ACTION_USB_PERMISSION = "com.alphalink.a6700.USB_PERMISSION"
         private const val PREFS_NAME = "alphalink_prefs"
         private const val KEY_SD_TREE_URI = "sd_lut_tree_uri"
 
         // Verified Sony BLE Remote Control UUIDs (RMT-P1BT / ILCE-6700 compatible)
         private val UUID_REMOTE_SERVICE = UUID.fromString("8000ff00-ff00-ffff-ffff-ffffffffffff")
-        private val UUID_REMOTE_CMD = UUID.fromString("0000ff01-0000-1000-8000-00805f9b34fb")
+        private val UUID_REMOTE_CMD = UUID.fromString("8000ff01-ff00-ffff-ffff-ffffffffffff")
 
         // Verified Sony BLE Location Info Link UUIDs (Alpha GPS / Creators' App compatible)
         private val UUID_LOCATION_SERVICE = UUID.fromString("8000dd00-dd00-ffff-ffff-ffffffffffff")
-        private val UUID_LOCATION_INFO = UUID.fromString("0000dd11-0000-1000-8000-00805f9b34fb")
+        private val UUID_LOCATION_INFO = UUID.fromString("8000dd11-dd00-ffff-ffff-ffffffffffff")
 
         // Sony RemoteCommand byte sequences
-        private val CMD_FOCUS_DOWN = byteArrayOf(0x01, 0x06)
-        private val CMD_FOCUS_UP = byteArrayOf(0x01, 0x07)
-        private val CMD_SHUTTER_DOWN = byteArrayOf(0x01, 0x08)
-        private val CMD_SHUTTER_UP = byteArrayOf(0x01, 0x09)
-        private val CMD_RECORD_DOWN = byteArrayOf(0x01, 0x14)
-        private val CMD_RECORD_UP = byteArrayOf(0x01, 0x0F)
+        private val CMD_FOCUS_DOWN = byteArrayOf(0x01, 0x07)
+        private val CMD_FOCUS_UP = byteArrayOf(0x01, 0x06)
+        private val CMD_SHUTTER_DOWN = byteArrayOf(0x01, 0x09)
+        private val CMD_SHUTTER_UP = byteArrayOf(0x01, 0x08)
+        private val CMD_RECORD_DOWN = byteArrayOf(0x01, 0x0F)
+        private val CMD_RECORD_UP = byteArrayOf(0x01, 0x0E)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -106,6 +114,9 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
     private var locationInfoChar: BluetoothGattCharacteristic? = null
     private var isBleReady = false
     private var isRecording = false
+    private var activeScanner: BluetoothLeScanner? = null
+    private var activeScanCallback: ScanCallback? = null
+    private var scanTimeout: Runnable? = null
 
     private fun hasBluetoothConnectPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -116,6 +127,36 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
         } else {
             true
         }
+    }
+
+    private fun hasBluetoothScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun requestMissingBlePermissions(call: PluginCall, callbackName: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (!hasBluetoothScanPermission() || !hasBluetoothConnectPermission())
+        ) {
+            requestPermissionForAlias("bluetooth", call, callbackName)
+            return true
+        }
+        if (!hasBluetoothScanPermission()) {
+            requestPermissionForAlias("location", call, callbackName)
+            return true
+        }
+        return false
     }
 
     @PluginMethod
@@ -215,13 +256,141 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
         call.resolve(ret)
     }
 
+    @PluginMethod
+    fun scanSonyBleCameras(call: PluginCall) {
+        if (requestMissingBlePermissions(call, "sonyBleScanPermissionsCallback")) return
+        startSonyBleScan(call)
+    }
+
+    @PermissionCallback
+    private fun sonyBleScanPermissionsCallback(call: PluginCall) {
+        if (!hasBluetoothScanPermission() || !hasBluetoothConnectPermission()) {
+            call.reject("需要附近设备权限才能搜索索尼相机")
+            return
+        }
+        startSonyBleScan(call)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startSonyBleScan(call: PluginCall) {
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            call.reject("请先开启手机蓝牙")
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            call.reject("当前手机无法启动 BLE 扫描")
+            return
+        }
+        if (activeScanCallback != null) {
+            call.reject("BLE 扫描已在进行中")
+            return
+        }
+
+        val found = linkedMapOf<String, JSObject>()
+        val finished = AtomicBoolean(false)
+        lateinit var callback: ScanCallback
+        lateinit var timeout: Runnable
+        val finishScan: (String?) -> Unit = { error ->
+            if (finished.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeout)
+                try {
+                    scanner.stopScan(callback)
+                } catch (_: SecurityException) {
+                    // The scan has already ended or permission was revoked.
+                } catch (_: IllegalArgumentException) {
+                    // The platform may report a failed scan before registering its callback.
+                }
+                activeScanner = null
+                activeScanCallback = null
+                scanTimeout = null
+                if (error != null) {
+                    call.reject(error)
+                } else {
+                    val devices = JSArray()
+                    synchronized(found) {
+                        found.values.forEach { devices.put(it) }
+                    }
+                    val ret = JSObject()
+                    ret.put("devices", devices)
+                    call.resolve(ret)
+                }
+            }
+        }
+        timeout = Runnable { finishScan(null) }
+        callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val manufacturerData = result.scanRecord
+                    ?.getManufacturerSpecificData(SONY_COMPANY_ID) ?: return
+                if (manufacturerData.size < 6 ||
+                    manufacturerData[0].toInt() and 0xFF != SONY_CAMERA_AD_TYPE ||
+                    manufacturerData[1].toInt() != 0
+                ) return
+
+                val device = result.device
+                val modelCode = String(manufacturerData.copyOfRange(4, 6), Charsets.US_ASCII)
+                    .trim()
+                val name = device.name?.takeIf { it.isNotBlank() }
+                    ?: result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+                    ?: if (modelCode.isNotBlank()) "Sony 相机 ($modelCode)" else "Sony 相机"
+                val item = JSObject()
+                item.put("name", name)
+                item.put("address", device.address)
+                item.put("paired", device.bondState == BluetoothDevice.BOND_BONDED)
+                item.put("modelCode", modelCode)
+                synchronized(found) {
+                    found[device.address] = item
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                mainHandler.post { finishScan("BLE 扫描失败 (error=$errorCode)") }
+            }
+        }
+
+        val filter = ScanFilter.Builder()
+            .setManufacturerData(
+                SONY_COMPANY_ID,
+                byteArrayOf(SONY_CAMERA_AD_TYPE.toByte(), 0x00),
+                byteArrayOf(0xFF.toByte(), 0xFF.toByte())
+            )
+            .build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        activeScanner = scanner
+        activeScanCallback = callback
+        scanTimeout = timeout
+        try {
+            scanner.startScan(listOf(filter), settings, callback)
+            mainHandler.postDelayed(timeout, 12_000)
+        } catch (e: Exception) {
+            finishScan("无法启动 BLE 扫描: ${e.message}")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     @PluginMethod
     fun connectSonyBle(call: PluginCall) {
         if (!hasBluetoothConnectPermission()) {
-            call.reject("缺少蓝牙连接权限")
+            requestPermissionForAlias("bluetooth", call, "sonyBleConnectPermissionsCallback")
             return
         }
+        connectSonyBleWithPermission(call)
+    }
+
+    @PermissionCallback
+    private fun sonyBleConnectPermissionsCallback(call: PluginCall) {
+        if (!hasBluetoothConnectPermission()) {
+            call.reject("需要附近设备权限才能连接索尼相机")
+            return
+        }
+        connectSonyBleWithPermission(call)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectSonyBleWithPermission(call: PluginCall) {
         val address = call.getString("address") ?: run {
             call.reject("Missing Bluetooth device address")
             return
@@ -231,14 +400,42 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
             call.reject("蓝牙不可用")
             return
         }
+        if (!adapter.isEnabled) {
+            call.reject("请先开启手机蓝牙")
+            return
+        }
 
         try {
             val device = adapter.getRemoteDevice(address)
+            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                if (device.bondState == BluetoothDevice.BOND_BONDING) {
+                    call.reject("正在与 ${device.name ?: "Sony 相机"} 配对，请先确认手机和相机上的配对提示。")
+                    return
+                }
+                if (device.createBond()) {
+                    call.reject("已发起与 ${device.name ?: "Sony 相机"} 的配对。请确认手机和相机上的配对提示，然后再次点击连接。")
+                } else {
+                    call.reject("无法发起蓝牙配对。请在相机上打开 Bluetooth Rmt Ctrl 和 Pairing 后重试。")
+                }
+                return
+            }
+
             bluetoothGatt?.close()
             remoteCmdChar = null
             locationInfoChar = null
             isBleReady = false
 
+            val settled = AtomicBoolean(false)
+            val connectionTimeout = Runnable {
+                if (settled.compareAndSet(false, true)) {
+                    bluetoothGatt?.close()
+                    bluetoothGatt = null
+                    remoteCmdChar = null
+                    locationInfoChar = null
+                    isBleReady = false
+                    call.reject("连接相机超时。请让相机保持在 Bluetooth Pairing 页面后重试。")
+                }
+            }
             bluetoothGatt = device.connectGatt(
                 context,
                 false,
@@ -248,41 +445,89 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
                         status: Int,
                         newState: Int
                     ) {
+                        if (gatt !== bluetoothGatt) {
+                            gatt.close()
+                            return
+                        }
                         if (newState == BluetoothProfile.STATE_CONNECTED) {
-                            gatt.discoverServices()
+                            if (status != BluetoothGatt.GATT_SUCCESS || !gatt.discoverServices()) {
+                                mainHandler.post {
+                                    if (settled.compareAndSet(false, true)) {
+                                        mainHandler.removeCallbacks(connectionTimeout)
+                                        gatt.close()
+                                        bluetoothGatt = null
+                                        call.reject("已连接蓝牙设备，但服务发现未启动 (status=$status)")
+                                    }
+                                }
+                            }
                         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                            val wasReady = isBleReady
-                            isBleReady = false
-                            remoteCmdChar = null
-                            locationInfoChar = null
-                            if (!wasReady) {
-                                call.reject("BLE 连接已断开 (status=$status)")
+                            mainHandler.post {
+                                val wasReady = isBleReady
+                                isBleReady = false
+                                remoteCmdChar = null
+                                locationInfoChar = null
+                                if (settled.compareAndSet(false, true)) {
+                                    mainHandler.removeCallbacks(connectionTimeout)
+                                    gatt.close()
+                                    bluetoothGatt = null
+                                    call.reject("BLE 连接已断开 (status=$status)")
+                                } else if (wasReady) {
+                                    gatt.close()
+                                    bluetoothGatt = null
+                                    val event = JSObject()
+                                    event.put("status", status)
+                                    notifyListeners("sonyBleDisconnected", event)
+                                }
                             }
                         }
                     }
 
                     override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                        if (status == BluetoothGatt.GATT_SUCCESS) {
-                            val remoteSvc = gatt.getService(UUID_REMOTE_SERVICE)
-                            remoteCmdChar = remoteSvc?.getCharacteristic(UUID_REMOTE_CMD)
+                        mainHandler.post {
+                            if (gatt !== bluetoothGatt || settled.get()) return@post
+                            if (status != BluetoothGatt.GATT_SUCCESS) {
+                                if (settled.compareAndSet(false, true)) {
+                                    mainHandler.removeCallbacks(connectionTimeout)
+                                    gatt.close()
+                                    bluetoothGatt = null
+                                    call.reject("BLE 服务发现失败 (status=$status)")
+                                }
+                                return@post
+                            }
 
+                            val remoteSvc = gatt.getService(UUID_REMOTE_SERVICE)
+                            val commandChar = remoteSvc?.getCharacteristic(UUID_REMOTE_CMD)
+                            if (commandChar == null ||
+                                commandChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0
+                            ) {
+                                if (settled.compareAndSet(false, true)) {
+                                    mainHandler.removeCallbacks(connectionTimeout)
+                                    gatt.close()
+                                    bluetoothGatt = null
+                                    call.reject("相机未提供遥控服务。请确认相机的 Bluetooth Rmt Ctrl 已开启，并使用 Pairing 配对。")
+                                }
+                                return@post
+                            }
+
+                            remoteCmdChar = commandChar
                             val locSvc = gatt.getService(UUID_LOCATION_SERVICE)
                             locationInfoChar = locSvc?.getCharacteristic(UUID_LOCATION_INFO)
-
-                            isBleReady = remoteCmdChar != null || locationInfoChar != null
-                            val ret = JSObject()
-                            ret.put("connected", true)
-                            ret.put("hasRemote", remoteCmdChar != null)
-                            ret.put("hasLocation", locationInfoChar != null)
-                            ret.put("name", device.name ?: "Sony α6700")
-                            call.resolve(ret)
-                        } else {
-                            call.reject("BLE 服务发现失败 (status=$status)")
+                            isBleReady = true
+                            if (settled.compareAndSet(false, true)) {
+                                mainHandler.removeCallbacks(connectionTimeout)
+                                val ret = JSObject()
+                                ret.put("connected", true)
+                                ret.put("hasRemote", true)
+                                ret.put("hasLocation", locationInfoChar != null)
+                                ret.put("name", device.name ?: "Sony α6700")
+                                call.resolve(ret)
+                            }
                         }
                     }
                 },
                 BluetoothDevice.TRANSPORT_LE
             )
+            mainHandler.postDelayed(connectionTimeout, 20_000)
         } catch (e: Exception) {
             call.reject("BLE 连接失败: ${e.message}")
         }
@@ -328,10 +573,13 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
             return
         }
         // Standard Sony half-press -> full-press -> release sequence
-        writeRemoteCommand(CMD_FOCUS_DOWN)
+        if (!writeRemoteCommand(CMD_FOCUS_DOWN)) {
+            call.reject("相机拒绝快门指令，请确认已配对且遥控功能已开启")
+            return
+        }
         mainHandler.postDelayed({ writeRemoteCommand(CMD_SHUTTER_DOWN) }, 140)
-        mainHandler.postDelayed({ writeRemoteCommand(CMD_SHUTTER_UP) }, 290)
-        mainHandler.postDelayed({ writeRemoteCommand(CMD_FOCUS_UP) }, 380)
+        mainHandler.postDelayed({ writeRemoteCommand(CMD_FOCUS_UP) }, 290)
+        mainHandler.postDelayed({ writeRemoteCommand(CMD_SHUTTER_UP) }, 380)
 
         val ret = JSObject()
         ret.put("triggered", true)
@@ -344,9 +592,12 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
             call.reject("BLE 录像控制未连接")
             return
         }
-        isRecording = !isRecording
-        writeRemoteCommand(CMD_RECORD_DOWN)
+        if (!writeRemoteCommand(CMD_RECORD_DOWN)) {
+            call.reject("相机拒绝录像指令，请确认已配对且遥控功能已开启")
+            return
+        }
         mainHandler.postDelayed({ writeRemoteCommand(CMD_RECORD_UP) }, 160)
+        isRecording = !isRecording
 
         val ret = JSObject()
         ret.put("recording", isRecording)
@@ -575,6 +826,16 @@ class AlphaLinkSonyBridgePlugin : Plugin() {
 
     override fun handleOnDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        activeScanCallback?.let { callback ->
+            try {
+                activeScanner?.stopScan(callback)
+            } catch (_: SecurityException) {
+                // Permission may have been revoked while the plugin was active.
+            }
+        }
+        activeScanner = null
+        activeScanCallback = null
+        scanTimeout = null
         bluetoothGatt?.close()
         bluetoothGatt = null
         super.handleOnDestroy()

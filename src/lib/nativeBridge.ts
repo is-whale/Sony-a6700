@@ -8,18 +8,25 @@ export interface NativeUsbDeviceInfo {
 export interface NativeBluetoothDeviceInfo {
   name: string;
   address: string;
+  paired?: boolean;
+  modelCode?: string;
 }
 
 export interface AlphaLinkNativePlugin {
   detectSonyUsb(): Promise<{ found: boolean; devices: NativeUsbDeviceInfo[] }>;
   requestSonyUsbPermission(): Promise<{ granted?: boolean; requested?: boolean; productName: string }>;
   listPairedBluetoothCameras(): Promise<{ devices: NativeBluetoothDeviceInfo[] }>;
+  scanSonyBleCameras(): Promise<{ devices: NativeBluetoothDeviceInfo[] }>;
   connectSonyBle(opts: { address: string }): Promise<{
     connected: boolean;
     hasRemote: boolean;
     hasLocation: boolean;
     name: string;
   }>;
+  addListener(
+    eventName: 'sonyBleDisconnected',
+    listener: (event: { status: number }) => void
+  ): Promise<{ remove(): Promise<void> }>;
   disconnectSonyBle(): Promise<{ disconnected: boolean }>;
   triggerSonyBleShutter(): Promise<{ triggered: boolean }>;
   triggerSonyBleRecord(): Promise<{ recording: boolean }>;
@@ -44,6 +51,7 @@ declare global {
     Capacitor?: {
       isNativePlatform?: () => boolean;
       getPlatform?: () => string;
+      registerPlugin?: <T>(pluginName: string) => T;
       Plugins?: {
         AlphaLinkSonyBridge?: AlphaLinkNativePlugin;
       };
@@ -55,8 +63,15 @@ export function isRunningInNativeApk(): boolean {
   return Boolean(window.Capacitor?.isNativePlatform?.());
 }
 
+let registeredSonyPlugin: AlphaLinkNativePlugin | null = null;
+
 export function getNativeSonyPlugin(): AlphaLinkNativePlugin | null {
-  return window.Capacitor?.Plugins?.AlphaLinkSonyBridge ?? null;
+  const capacitor = window.Capacitor;
+  const legacyPlugin = capacitor?.Plugins?.AlphaLinkSonyBridge;
+  if (legacyPlugin) return legacyPlugin;
+  if (!capacitor?.registerPlugin) return null;
+  registeredSonyPlugin ??= capacitor.registerPlugin<AlphaLinkNativePlugin>('AlphaLinkSonyBridge');
+  return registeredSonyPlugin;
 }
 
 /** Save a dataUrl image natively to Android MediaStore when inside APK, or trigger browser download otherwise */

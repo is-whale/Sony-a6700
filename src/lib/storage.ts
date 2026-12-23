@@ -40,7 +40,10 @@ export function safeSave<T>(key: string, value: T): boolean {
 }
 
 export const storage = {
-  loadCamera: (fallback: CameraDeviceState) => safeLoad(KEYS.camera, fallback),
+  loadCamera: (fallback: CameraDeviceState) => ({
+    ...safeLoad(KEYS.camera, fallback),
+    connected: false,
+  }),
   saveCamera: (v: CameraDeviceState) => safeSave(KEYS.camera, v),
 
   loadExposure: (fallback: CameraExposureState) => safeLoad(KEYS.exposure, fallback),
