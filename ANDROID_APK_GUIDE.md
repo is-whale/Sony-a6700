@@ -64,6 +64,7 @@ npx cap sync android
 
 # 复制 Kotlin 插件并自动补齐 documentfile 依赖与 BLE/USB/Location 权限
 mkdir -p android/app/src/main/java/com/alphalink/a6700
+find android/app/src/main/java -type f -name MainActivity.java -delete
 cp android-native/AlphaLinkSonyBridgePlugin.kt android/app/src/main/java/com/alphalink/a6700/
 cp android-native/MainActivity.kt android/app/src/main/java/com/alphalink/a6700/
 
