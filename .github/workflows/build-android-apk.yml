@@ -26,7 +26,7 @@ jobs:
 
       - name: Install dependencies & build web bundle
         run: |
-          npm install
+          npm ci
           npm run build
 
       - name: Install Capacitor CLI & initialize Android project
